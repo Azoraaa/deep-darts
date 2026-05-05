@@ -270,7 +270,8 @@ def get_bounding_box(img_path, scale=0.2):
                     round((y / h) * img.shape[0])])
 
     window = 'get bbox'
-    cv2.namedWindow(window)
+    cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(window, max(800, img_resized.shape[1]), max(600, img_resized.shape[0]))
     cv2.setMouseCallback(window, on_click_bbox)
     while len(xy_bbox) < 2:
         # print(xy_bbox)
@@ -287,11 +288,29 @@ def get_bounding_box(img_path, scale=0.2):
     return bbox
 
 
+def _resolve_img_dir(data_path, folder):
+    # Support both original layout (images/) and this repo layout (cropped_images/800/).
+    candidates = [
+        osp.join(data_path, 'images', folder),
+        osp.join(data_path, 'cropped_images', folder),
+        osp.join(data_path, 'cropped_images', '800', folder),
+    ]
+    for candidate in candidates:
+        if osp.isdir(candidate):
+            return candidate
+    raise FileNotFoundError(
+        'Could not find image folder for {}. Tried: {}'.format(folder, candidates)
+    )
+
+
 def main(cfg, folder, scale, draw_circles, dart_score=True):
     global xy, img_copy
-    img_dir = osp.join(cfg.data.path, 'images', folder)
+    scale = max(0.2, float(scale))
+    img_dir = _resolve_img_dir(cfg.data.path, folder)
     imgs = sorted(os.listdir(img_dir))
-    annot_path = osp.join(cfg.data.path, 'annotations', folder + '.pkl')
+    annot_dir = osp.join(cfg.data.path, 'annotations')
+    os.makedirs(annot_dir, exist_ok=True)
+    annot_path = osp.join(annot_dir, folder + '.pkl')
     if osp.isfile(annot_path):
         annot = pd.read_pickle(annot_path)
     else:
@@ -313,7 +332,7 @@ def main(cfg, folder, scale, draw_circles, dart_score=True):
         print('Annotating {}'.format(a['img_name']))
         if a['bbox'] is None:
             if i == 0:
-                bbox = get_bounding_box(osp.join(img_dir, a['img_name']))
+                bbox = get_bounding_box(osp.join(img_dir, a['img_name']), scale)
             if i > 0:
                 last_a = annot.iloc[i-1,:]
                 if last_a['xy'] is not None:
@@ -323,12 +342,20 @@ def main(cfg, folder, scale, draw_circles, dart_score=True):
         else:
             bbox, xy = a['bbox'], a['xy']
 
-        crop, _ = crop_board(osp.join(img_dir, a['img_name']), bbox=bbox)
-        crop = cv2.resize(crop, (int(crop.shape[1] * scale), int(crop.shape[0] * scale)))
-        cv2.putText(crop, '{}/{} {}'.format(i+1, len(annot), a['img_name']), (0, 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        raw_crop, _ = crop_board(osp.join(img_dir, a['img_name']), bbox=bbox)
+
+        def render_crop():
+            crop = cv2.resize(raw_crop, (int(raw_crop.shape[1] * scale), int(raw_crop.shape[0] * scale)))
+            cv2.putText(crop, '{}/{} {} | scale {:.2f} (+=zoom in, -=zoom out)'.format(
+                i+1, len(annot), a['img_name'], scale),
+                (0, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+            return crop
+
+        crop = render_crop()
         img_copy = crop.copy()
 
-        cv2.namedWindow(folder)
+        cv2.namedWindow(folder, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(folder, max(1000, crop.shape[1]), max(700, crop.shape[0]))
         cv2.setMouseCallback(folder, on_click)
         while True:
             img_copy = draw(img_copy, xy, cfg, draw_circles, dart_score)
@@ -344,6 +371,20 @@ def main(cfg, folder, scale, draw_circles, dart_score=True):
                 idx = annot[(annot['img_name'] == a['img_name'])].index.values[0]
                 annot.at[idx, 'bbox'] = get_bounding_box(osp.join(img_dir, a['img_name']), scale)
                 break
+
+            if key in [ord('+'), ord('=')]:
+                scale = min(3.0, scale * 1.1)
+                crop = render_crop()
+                img_copy = crop.copy()
+                cv2.resizeWindow(folder, max(1000, crop.shape[1]), max(700, crop.shape[0]))
+                continue
+
+            if key in [ord('-'), ord('_')]:
+                scale = max(0.2, scale / 1.1)
+                crop = render_crop()
+                img_copy = crop.copy()
+                cv2.resizeWindow(folder, max(1000, crop.shape[1]), max(700, crop.shape[0]))
+                continue
 
             if key == ord('.'):
                 i += 1
@@ -397,14 +438,16 @@ def main(cfg, folder, scale, draw_circles, dart_score=True):
 
 if __name__ == '__main__':
     import sys
-    sys.path.append('../../')
+    repo_root = osp.dirname(osp.dirname(osp.abspath(__file__)))
+    sys.path.append(repo_root)
     parser = argparse.ArgumentParser()
     parser.add_argument('-f', '--img-folder', default='d2_04_05_2020')
-    parser.add_argument('-s', '--scale', type=float, default=0.5)
+    parser.add_argument('-s', '--scale', type=float, default=1.0)
     parser.add_argument('-d', '--draw-circles', action='store_true')
     args = parser.parse_args()
 
     cfg = CN(new_allowed=True)
-    cfg.merge_from_file('../configs/tiny480_20e.yaml')
+    cfg_path = osp.join(repo_root, 'configs', 'tiny480_20e.yaml')
+    cfg.merge_from_file(cfg_path)
 
     main(cfg, args.img_folder, args.scale, args.draw_circles)
